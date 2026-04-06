@@ -1,0 +1,4 @@
+{
+    "command": "python test_db.py",
+    "working_directory": "/home/kavia/workspace/code-generation/ai-code-assistant-for-visual-studio-code-339349-339363/sqlite_database"
+}

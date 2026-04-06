@@ -1,0 +1,4 @@
+# SQLite connection methods:
+# Python: sqlite3.connect('myapp.db')
+# Connection string: sqlite:////home/kavia/workspace/code-generation/ai-code-assistant-for-visual-studio-code-339349-339363/sqlite_database/myapp.db
+# File path: /home/kavia/workspace/code-generation/ai-code-assistant-for-visual-studio-code-339349-339363/sqlite_database/myapp.db
