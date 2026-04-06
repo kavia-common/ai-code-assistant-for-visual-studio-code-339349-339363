@@ -1,132 +1,98 @@
 #!/usr/bin/env python3
-"""Initialize SQLite database for sqlite_database"""
+"""Initialize and migrate the SQLite database for the VS Code AI assistant.
 
-import sqlite3
+This script is the canonical entrypoint for bringing a local DB to the latest schema.
+
+Contract:
+- Inputs: uses local DB file "myapp.db" in the current working directory (sqlite_database container).
+- Outputs: prints status and writes db_connection.txt and db_visualizer/sqlite.env (non-secret).
+- Side effects: creates/updates SQLite schema; creates the DB file if missing.
+
+Usage:
+  python3 init_db.py
+"""
+
+from __future__ import annotations
+
 import os
+import sqlite3
+from pathlib import Path
+
+from sqlite_layer import LATEST_SCHEMA_VERSION, connect, migrate_to_latest, validate_schema
 
 DB_NAME = "myapp.db"
-DB_USER = "kaviasqlite"  # Not used for SQLite, but kept for consistency
-DB_PASSWORD = "kaviadefaultpassword"  # Not used for SQLite, but kept for consistency
-DB_PORT = "5000"  # Not used for SQLite, but kept for consistency
 
-print("Starting SQLite setup...")
 
-# Check if database already exists
-db_exists = os.path.exists(DB_NAME)
-if db_exists:
-    print(f"SQLite database already exists at {DB_NAME}")
-    # Verify it's accessible
-    try:
-        conn = sqlite3.connect(DB_NAME)
-        conn.execute("SELECT 1")
-        conn.close()
-        print("Database is accessible and working.")
-    except Exception as e:
-        print(f"Warning: Database exists but may be corrupted: {e}")
-else:
-    print("Creating new SQLite database...")
+def _write_connection_info(db_path: str) -> None:
+    current_dir = os.getcwd()
+    connection_string = f"sqlite:///{current_dir}/{DB_NAME}"
 
-# Create database with sample tables
-conn = sqlite3.connect(DB_NAME)
-cursor = conn.cursor()
-
-# Create initial schema
-cursor.execute("""
-    CREATE TABLE IF NOT EXISTS app_info (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        key TEXT UNIQUE NOT NULL,
-        value TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    )
-""")
-
-# Create a sample users table as an example
-cursor.execute("""
-    CREATE TABLE IF NOT EXISTS users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        username TEXT UNIQUE NOT NULL,
-        email TEXT UNIQUE NOT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    )
-""")
-
-# Insert initial data
-cursor.execute("INSERT OR REPLACE INTO app_info (key, value) VALUES (?, ?)", 
-               ("project_name", "sqlite_database"))
-cursor.execute("INSERT OR REPLACE INTO app_info (key, value) VALUES (?, ?)", 
-               ("version", "0.1.0"))
-cursor.execute("INSERT OR REPLACE INTO app_info (key, value) VALUES (?, ?)", 
-               ("author", "John Doe"))
-cursor.execute("INSERT OR REPLACE INTO app_info (key, value) VALUES (?, ?)", 
-               ("description", ""))
-
-conn.commit()
-
-# Get database statistics
-cursor.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
-table_count = cursor.fetchone()[0]
-
-cursor.execute("SELECT COUNT(*) FROM app_info")
-record_count = cursor.fetchone()[0]
-
-conn.close()
-
-# Save connection information to a file
-current_dir = os.getcwd()
-connection_string = f"sqlite:///{current_dir}/{DB_NAME}"
-
-try:
-    with open("db_connection.txt", "w") as f:
-        f.write(f"# SQLite connection methods:\n")
+    with open("db_connection.txt", "w", encoding="utf-8") as f:
+        f.write("# SQLite connection methods:\n")
         f.write(f"# Python: sqlite3.connect('{DB_NAME}')\n")
         f.write(f"# Connection string: {connection_string}\n")
         f.write(f"# File path: {current_dir}/{DB_NAME}\n")
-    print("Connection information saved to db_connection.txt")
-except Exception as e:
-    print(f"Warning: Could not save connection info: {e}")
 
-# Create environment variables file for Node.js viewer
-db_path = os.path.abspath(DB_NAME)
 
-# Ensure db_visualizer directory exists
-if not os.path.exists("db_visualizer"):
+def _write_visualizer_env(db_path: str) -> None:
     os.makedirs("db_visualizer", exist_ok=True)
-    print("Created db_visualizer directory")
+    abs_path = os.path.abspath(db_path)
+    with open("db_visualizer/sqlite.env", "w", encoding="utf-8") as f:
+        f.write(f'export SQLITE_DB="{abs_path}"\n')
 
-try:
-    with open("db_visualizer/sqlite.env", "w") as f:
-        f.write(f"export SQLITE_DB=\"{db_path}\"\n")
-    print(f"Environment variables saved to db_visualizer/sqlite.env")
-except Exception as e:
-    print(f"Warning: Could not save environment variables: {e}")
 
-print("\nSQLite setup complete!")
-print(f"Database: {DB_NAME}")
-print(f"Location: {current_dir}/{DB_NAME}")
-print("")
+def main() -> int:
+    print("Starting SQLite setup...")
 
-print("To use with Node.js viewer, run: source db_visualizer/sqlite.env")
+    db_exists = os.path.exists(DB_NAME)
+    if db_exists:
+        print(f"SQLite database already exists at {DB_NAME}")
+    else:
+        print("Creating new SQLite database...")
 
-print("\nTo connect to the database, use one of the following methods:")
-print(f"1. Python: sqlite3.connect('{DB_NAME}')")
-print(f"2. Connection string: {connection_string}")
-print(f"3. Direct file access: {current_dir}/{DB_NAME}")
-print("")
+    try:
+        conn = connect(DB_NAME, read_only=False)
+        try:
+            current_version = conn.execute("PRAGMA user_version;").fetchone()[0]
+            print(f"Current schema version: {current_version}")
+            final_version = migrate_to_latest(conn)
+            print(f"Schema migrated to version: {final_version} (latest={LATEST_SCHEMA_VERSION})")
 
-print("Database statistics:")
-print(f"  Tables: {table_count}")
-print(f"  App info records: {record_count}")
+            report = validate_schema(conn)
+            if not report["ok"]:
+                print("⚠ Schema validation failed:")
+                print(f"  user_version: {report['user_version']}")
+                print(f"  missing_tables: {report['missing_tables']}")
+                print(f"  extra_tables: {report['extra_tables']}")
+                return 2
 
-# If sqlite3 CLI is available, show how to use it
-try:
-    import subprocess
-    result = subprocess.run(['which', 'sqlite3'], capture_output=True, text=True)
-    if result.returncode == 0:
-        print("")
-        print("SQLite CLI is available. You can also use:")
-        print(f"  sqlite3 {DB_NAME}")
-except:
-    pass
+        finally:
+            conn.close()
 
-# Exit successfully
-print("\nScript completed successfully.")
+    except (sqlite3.Error, ValueError) as e:
+        print(f"Database error: {e}")
+        return 1
+
+    # Keep prior behavior: write connection info + visualizer env.
+    try:
+        _write_connection_info(DB_NAME)
+        print("Connection information saved to db_connection.txt")
+    except Exception as e:
+        print(f"Warning: Could not save connection info: {e}")
+
+    try:
+        _write_visualizer_env(DB_NAME)
+        print("Environment variables saved to db_visualizer/sqlite.env")
+    except Exception as e:
+        print(f"Warning: Could not save environment variables: {e}")
+
+    current_dir = os.getcwd()
+    print("\nSQLite setup complete!")
+    print(f"Database: {DB_NAME}")
+    print(f"Location: {current_dir}/{DB_NAME}")
+    print("\nTo use with Node.js viewer, run: source db_visualizer/sqlite.env")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
